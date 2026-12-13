@@ -31,7 +31,7 @@ Pin a version or choose another directory with environment variables:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/iluminate/sunat-cli/main/install.sh \
-  | SUNAT_CLI_VERSION=v0.3.0 bash
+  | SUNAT_CLI_VERSION=v0.3.1 bash
 
 curl -fsSL https://raw.githubusercontent.com/iluminate/sunat-cli/main/install.sh \
   | SUNAT_CLI_INSTALL_DIR="$HOME/bin" bash
@@ -121,6 +121,9 @@ The flow is:
    confirmation page.
 5. Download the PDF and store the result in the local database.
 
+The client name validated by SUNAT is stored even when `--client-name` is
+omitted, so the receipt is complete before the next `rxh list`.
+
 After pressing **Emitir** the receipt may exist even if the confirmation page
 fails. In that case the tool searches SUNAT for the new receipt and never
 retries blindly. If it still cannot confirm it, it records the attempt with
@@ -147,7 +150,7 @@ sunat-cli rxh list
 No arguments. It queries SUNAT from January 1 of the current year through today,
 merges the result into the local SQLite database and prints a table with the
 number, date, client, amounts and status. It also fills any missing service
-descriptions from each receipt's detail page, once per receipt.
+descriptions and client names from SUNAT, once per receipt.
 
 If the saved SOL session is missing or expired, the command logs in first (with
 the same captcha fallback) and retries.

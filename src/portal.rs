@@ -69,6 +69,8 @@ pub struct Preview {
     pub date: String,
     pub payment: String,
     pub clause: String,
+    /// Client name validated by SUNAT.
+    pub client_name: String,
     /// SUNAT removed the withholding option for this issuer.
     pub exonerated: bool,
     pub withholding: f64,
@@ -419,6 +421,16 @@ impl Portal {
             )));
         }
 
+        let client_name = js_string(
+            &self.page,
+            r#"() => {
+                const el = document.querySelector('#txtNombreCliente, #txtNombrecliente');
+                return el ? (el.value || '').trim() : '';
+            }"#,
+        )
+        .await
+        .unwrap_or_default();
+
         click_required(&self.page, "#enviar").await?;
         if !wait_visible(&self.page, "#txtMotivo", Duration::from_secs(60)).await {
             let detail = self.failure_detail().await;
@@ -521,6 +533,7 @@ impl Portal {
         }
 
         let mut preview = self.read_preview().await?;
+        preview.client_name = client_name;
         preview.exonerated = exonerated;
         preview.withholding = portal_withholding;
         preview.net = round2(receipt.amount - portal_withholding);

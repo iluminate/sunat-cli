@@ -296,12 +296,15 @@ async fn attempt(
             None => {
                 if let Err(error) = record(
                     receipt,
-                    preview.withholding,
-                    preview.net,
-                    None,
-                    None,
-                    "verify",
-                    Some("could not confirm emission"),
+                    storage::EmissionRecord {
+                        client_name: Some(&preview.client_name),
+                        withholding: preview.withholding,
+                        net: preview.net,
+                        number: None,
+                        pdf: None,
+                        status: "verify",
+                        error: Some("could not confirm emission"),
+                    },
                 ) {
                     println!("warning: could not record the attempt locally: {error}");
                 }
@@ -322,12 +325,15 @@ async fn attempt(
     };
     if let Err(error) = record(
         receipt,
-        preview.withholding,
-        preview.net,
-        Some(&number),
-        pdf.as_deref(),
-        "issued",
-        None,
+        storage::EmissionRecord {
+            client_name: Some(&preview.client_name),
+            withholding: preview.withholding,
+            net: preview.net,
+            number: Some(&number),
+            pdf: pdf.as_deref(),
+            status: "issued",
+            error: None,
+        },
     ) {
         println!("warning: the receipt was emitted but could not be stored locally: {error}");
     }
@@ -366,28 +372,9 @@ fn correlative(number: &str) -> u64 {
         .unwrap_or(0)
 }
 
-fn record(
-    receipt: &Receipt,
-    withholding: f64,
-    net: f64,
-    number: Option<&str>,
-    pdf: Option<&std::path::Path>,
-    status: &str,
-    error: Option<&str>,
-) -> Result<()> {
+fn record(receipt: &Receipt, record: storage::EmissionRecord<'_>) -> Result<()> {
     let conn = storage::open()?;
-    storage::insert_emitted(
-        &conn,
-        receipt,
-        &storage::EmissionRecord {
-            withholding,
-            net,
-            number,
-            pdf,
-            status,
-            error,
-        },
-    )?;
+    storage::insert_emitted(&conn, receipt, &record)?;
     Ok(())
 }
 
@@ -652,7 +639,14 @@ fn print_plan(receipt: &Receipt) {
 
 fn print_preview(preview: &Preview) {
     println!("\nSUNAT preview");
-    println!("  Client:      {}", preview.client_name());
+    println!(
+        "  Client:      {}",
+        if preview.client_name.is_empty() {
+            preview.client_name()
+        } else {
+            &preview.client_name
+        }
+    );
     if !preview.document.is_empty() {
         println!("  Document:    {}", preview.document);
     }

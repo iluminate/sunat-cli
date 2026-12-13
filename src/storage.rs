@@ -73,6 +73,7 @@ fn now() -> String {
 
 /// Outcome of an emission attempt, as stored in the local database.
 pub struct EmissionRecord<'a> {
+    pub client_name: Option<&'a str>,
     pub withholding: f64,
     pub net: f64,
     pub number: Option<&'a str>,
@@ -96,7 +97,7 @@ pub fn insert_emitted(
         params![
             record.number,
             receipt.ruc,
-            receipt.client_name,
+            record.client_name.unwrap_or(receipt.client_name.as_str()),
             receipt.description,
             receipt.amount,
             record.withholding,
@@ -131,20 +132,20 @@ pub fn upsert_portal(
             continue;
         }
 
-        let existing: Option<String> = tx
+        let existing: Option<(String, String)> = tx
             .query_row(
-                "SELECT status FROM receipts WHERE receipt_number = ?1",
+                "SELECT status, client_name FROM receipts WHERE receipt_number = ?1",
                 params![receipt.number],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
 
-        if let Some(status) = existing {
-            if status != receipt.status {
+        if let Some((status, client_name)) = existing {
+            if status != receipt.status || client_name.trim().is_empty() {
                 tx.execute(
                     "UPDATE receipts
                         SET status = ?1, withholding = ?2, net = ?3,
-                            client_name = CASE WHEN client_name = '' THEN ?4 ELSE client_name END
+                            client_name = CASE WHEN trim(client_name) = '' THEN ?4 ELSE client_name END
                       WHERE receipt_number = ?5",
                     params![
                         receipt.status,
