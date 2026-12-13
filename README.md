@@ -31,7 +31,7 @@ Pin a version or choose another directory with environment variables:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/iluminate/sunat-cli/main/install.sh \
-  | SUNAT_CLI_VERSION=v0.2.1 bash
+  | SUNAT_CLI_VERSION=v0.3.0 bash
 
 curl -fsSL https://raw.githubusercontent.com/iluminate/sunat-cli/main/install.sh \
   | SUNAT_CLI_INSTALL_DIR="$HOME/bin" bash
@@ -79,10 +79,13 @@ The command asks, validating every answer, for:
 | RUC | Your own RUC (11 digits), the issuer of the receipts. |
 | SOL user | Your SUNAT SOL user. |
 | SOL password | Hidden while typing. |
-| Show the browser | Whether to show Chromium so you can solve the captcha. |
+| Run the browser hidden | Whether Chromium runs headless. A captcha still opens a window. |
+| Ask for confirmation | Whether `emit` asks before pressing **Emitir**. |
 
 It is written to `~/.sunat-cli/config.toml` with owner-only permissions (`0600`).
-Run it again at any time to change the values.
+Run it again at any time to change the values. Configurations created before
+`confirm` existed keep asking for confirmation until you run `rxh config` again
+or add `confirm = false` manually.
 
 ## Issuing a receipt
 
@@ -100,21 +103,22 @@ sunat-cli rxh emit \
 | `--description` | yes | | Service description; normalized to a single line and uppercased. |
 | `--client-name` | no | empty | Only informational; SUNAT fills the legal name after validating the RUC. |
 | `--payment-method` | no | `deposit` | `deposit`, `bank_draft`, `transfer`, `payment_order`, `debit_card`, `credit_card`, `check`, `cash`, or a code `001`–`013`. |
-| `--retention` | no | `auto` | `auto` applies 8% only when the amount exceeds S/ 1,500; `yes` forces it; `no` disables it. |
+| `--retention` | no | `no` | `no` exempts the receipt (default); `auto` applies 8% only when the amount exceeds S/ 1,500, unless SUNAT exempts the issuer; `yes` forces 8% and stops if SUNAT does not allow it. |
 | `--dry-run` | no | off | Fills the form and shows SUNAT's preview, but never emits. |
 | `--yes` | no | off | Skips the confirmation prompt. Useful for scripts. |
 | `--force` | no | off | Emits even if the same receipt was already issued today. |
 
 The flow is:
 
-1. Log in to SUNAT. Headless first; the "I'm not a robot" box is clicked
+1. Log in to SUNAT. Headless by default; the "I'm not a robot" box is clicked
    automatically. If Google asks for the image challenge, the browser is opened
    so you can solve it, and the command continues automatically.
 2. Authorize the receipt query module and check today's receipts for duplicates
    (same client RUC and amount). `--force` skips the rejection.
 3. Fill the wizard up to SUNAT's preview and print it.
-4. Ask for confirmation (unless `--yes`), press **Emitir**, and read the receipt
-   number from the confirmation page.
+4. Ask for confirmation (unless `--yes` is used or `confirm` is `false` in the
+   configuration), press **Emitir**, and read the receipt number from the
+   confirmation page.
 5. Download the PDF and store the result in the local database.
 
 After pressing **Emitir** the receipt may exist even if the confirmation page
@@ -176,9 +180,12 @@ the local database, the command exits with an error and suggests running
 
 ## Business rules
 
-- Withholding is **8%** and applies only when the amount is **greater than
-  S/ 1,500**. It is checked against the value SUNAT calculates; if they differ,
-  the emission stops.
+- Withholding is disabled by default (`--retention no`). With
+  `--retention auto` it is **8%** and applies only when the amount is **greater
+  than S/ 1,500**, unless SUNAT exempts the issuer. SUNAT can exempt an issuer
+  whose annual fourth-category income is below the threshold; the tool follows
+  that decision, verifies the portal's amount, and stores the actual
+  withholding (which may be `0`).
 - Payment methods map to SUNAT's codes; the default is `deposit` (`001`).
   Cash is available as `cash` or `009`.
 - Receipts can only be issued with **today's date**. If the portal proposes a
@@ -193,7 +200,7 @@ Everything lives under `~/.sunat-cli/`:
 
 | Path | Contents |
 | --- | --- |
-| `config.toml` | RUC, SOL user, SOL password and browser preference (`0600`). |
+| `config.toml` | RUC, SOL user, SOL password, browser and confirmation preferences (`0600`). |
 | `rhe.db` | SQLite database with the receipts seen so far. |
 | `sesion_sol.json` | SUNAT session cookies (`0600`). |
 | `salida/E001-XX/` | Downloaded PDFs, one directory per receipt. |

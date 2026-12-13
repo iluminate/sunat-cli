@@ -69,8 +69,8 @@ struct EmitArgs {
     #[arg(long, value_name = "METHOD", default_value = "deposit")]
     payment_method: String,
 
-    /// Withholding: auto (8% only above S/ 1,500), yes or no
-    #[arg(long, value_name = "MODE", default_value = "auto")]
+    /// Withholding: no (default, exempt), auto (8% only above S/ 1,500) or yes
+    #[arg(long, value_name = "MODE", default_value = "no")]
     retention: String,
 
     /// Fill the form and show SUNAT's preview without emitting anything
@@ -253,6 +253,7 @@ async fn attempt(
     }
 
     if !yes
+        && config.confirm
         && !Confirm::new()
             .with_prompt("Issue this receipt in SUNAT now? This cannot be undone")
             .default(false)
@@ -295,6 +296,8 @@ async fn attempt(
             None => {
                 if let Err(error) = record(
                     receipt,
+                    preview.withholding,
+                    preview.net,
                     None,
                     None,
                     "verify",
@@ -317,7 +320,15 @@ async fn attempt(
             None
         }
     };
-    if let Err(error) = record(receipt, Some(&number), pdf.as_deref(), "issued", None) {
+    if let Err(error) = record(
+        receipt,
+        preview.withholding,
+        preview.net,
+        Some(&number),
+        pdf.as_deref(),
+        "issued",
+        None,
+    ) {
         println!("warning: the receipt was emitted but could not be stored locally: {error}");
     }
 
@@ -357,13 +368,26 @@ fn correlative(number: &str) -> u64 {
 
 fn record(
     receipt: &Receipt,
+    withholding: f64,
+    net: f64,
     number: Option<&str>,
     pdf: Option<&std::path::Path>,
     status: &str,
     error: Option<&str>,
 ) -> Result<()> {
     let conn = storage::open()?;
-    storage::insert_emitted(&conn, receipt, number, pdf, status, error)?;
+    storage::insert_emitted(
+        &conn,
+        receipt,
+        &storage::EmissionRecord {
+            withholding,
+            net,
+            number,
+            pdf,
+            status,
+            error,
+        },
+    )?;
     Ok(())
 }
 
@@ -615,7 +639,7 @@ fn print_plan(receipt: &Receipt) {
         "  Withholding: S/ {} {}",
         money(receipt.withholding()),
         match receipt.retention_mode {
-            RetentionMode::No => "(disabled)",
+            RetentionMode::No => "(exempt)",
             RetentionMode::Auto if receipt.amount <= model::WITHHOLDING_THRESHOLD =>
                 "(not applicable: amount is S/ 1,500 or less)",
             _ => "(8%)",
@@ -647,6 +671,19 @@ fn print_preview(preview: &Preview) {
     if !preview.clause.is_empty() {
         println!("  Clause:      {}", preview.clause);
     }
+    if preview.withholding == 0.0 {
+        println!(
+            "  Withholding: S/ 0.00{}",
+            if preview.exonerated {
+                " (SUNAT exempts this receipt)"
+            } else {
+                " (exempt)"
+            }
+        );
+    } else {
+        println!("  Withholding: S/ {}", money(preview.withholding));
+    }
+    println!("  Net:         S/ {}", money(preview.net));
 }
 
 fn print_table(rows: &[storage::Row], from: NaiveDate, to: NaiveDate) {

@@ -71,14 +71,21 @@ fn now() -> String {
     Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
+/// Outcome of an emission attempt, as stored in the local database.
+pub struct EmissionRecord<'a> {
+    pub withholding: f64,
+    pub net: f64,
+    pub number: Option<&'a str>,
+    pub pdf: Option<&'a Path>,
+    pub status: &'a str,
+    pub error: Option<&'a str>,
+}
+
 /// Record the outcome of an emission attempt.
 pub fn insert_emitted(
     conn: &Connection,
     receipt: &Receipt,
-    number: Option<&str>,
-    pdf: Option<&Path>,
-    status: &str,
-    error: Option<&str>,
+    record: &EmissionRecord<'_>,
 ) -> Result<()> {
     conn.execute(
         "INSERT INTO receipts (
@@ -87,19 +94,19 @@ pub fn insert_emitted(
             issue_date, pdf_path, error, created_at
         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
-            number,
+            record.number,
             receipt.ruc,
             receipt.client_name,
             receipt.description,
             receipt.amount,
-            receipt.withholding(),
-            receipt.net(),
+            record.withholding,
+            record.net,
             receipt.payment_method,
             receipt.income_clause,
-            status,
+            record.status,
             iso_date(&receipt.issue_date),
-            pdf.map(|p| p.to_string_lossy().to_string()),
-            error,
+            record.pdf.map(|p| p.to_string_lossy().to_string()),
+            record.error,
             now(),
         ],
     )?;

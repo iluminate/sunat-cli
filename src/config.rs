@@ -47,6 +47,12 @@ pub struct Config {
     pub sol_password: String,
     #[serde(default)]
     pub headless: bool,
+    #[serde(default = "default_true")]
+    pub confirm: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Config {
@@ -101,8 +107,12 @@ pub fn setup() -> Result<Config> {
         }
         break value;
     };
-    let show_browser = Confirm::new()
-        .with_prompt("Show the browser to solve the captcha?")
+    let headless = Confirm::new()
+        .with_prompt("Run the browser hidden? (a captcha still opens a window)")
+        .default(true)
+        .interact()?;
+    let confirm = Confirm::new()
+        .with_prompt("Ask for confirmation before emitting?")
         .default(true)
         .interact()?;
 
@@ -110,7 +120,8 @@ pub fn setup() -> Result<Config> {
         ruc,
         sol_user,
         sol_password,
-        headless: !show_browser,
+        headless,
+        confirm,
     };
     config.validate()?;
 
@@ -120,6 +131,10 @@ pub fn setup() -> Result<Config> {
     println!(
         "Browser:      {}",
         if config.headless { "hidden" } else { "visible" }
+    );
+    println!(
+        "Confirmation: {}",
+        if config.confirm { "ask" } else { "skip" }
     );
 
     if !Confirm::new()

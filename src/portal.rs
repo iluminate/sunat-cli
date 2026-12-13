@@ -20,7 +20,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep};
 
 use crate::config::{self, Config, SavedCookie};
-use crate::model::Receipt;
+use crate::model::{Receipt, RetentionMode, WITHHOLDING_RATE, WITHHOLDING_THRESHOLD, round2};
 
 const MENU_URL: &str = "https://ww1.sunat.gob.pe/ol-ti-itrheopciones/RHESunat.htm";
 const EMISION_URL: &str = "https://ww1.sunat.gob.pe/ol-ti-itrheemision/emisionrhe.do";
@@ -53,6 +53,8 @@ pub enum PortalError {
         "the portal calculated a withholding of S/ {portal:.2} and S/ {expected:.2} was expected; not continuing"
     )]
     WrongWithholding { portal: f64, expected: f64 },
+    #[error("SUNAT exempts this receipt from retention; use --retention auto or --retention no")]
+    RetentionExempt,
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
@@ -67,6 +69,10 @@ pub struct Preview {
     pub date: String,
     pub payment: String,
     pub clause: String,
+    /// SUNAT removed the withholding option for this issuer.
+    pub exonerated: bool,
+    pub withholding: f64,
+    pub net: f64,
 }
 
 impl Preview {
@@ -433,11 +439,6 @@ impl Portal {
         check_required(&self.page, "#rbtnIndgratuito_no").await?;
         set_value_required(&self.page, "#txtMotivo", &receipt.description).await?;
         check_required(&self.page, "#rbtnIndrenta_A").await?;
-        if receipt.withholding() > 0.0 {
-            check_required(&self.page, "#rbtnIndretencion_si").await?;
-        } else {
-            check_required(&self.page, "#rbtnIndretencion_no").await?;
-        }
 
         if !is_checked(&self.page, "#rbtnIndpago_si").await {
             check_required(&self.page, "#rbtnIndpago_si").await?;
@@ -454,8 +455,54 @@ impl Portal {
         // The portal recalculates on blur; give it a moment before reading.
         sleep(Duration::from_millis(800)).await;
 
+        // SUNAT removes the "yes" option for issuers that are exempt from
+        // retention, so the portal's decision wins over the requested mode.
+        let can_withhold = element_available(&self.page, "#rbtnIndretencion_si").await;
+        let mut exonerated = !can_withhold;
+        let mut apply = match receipt.retention_mode {
+            RetentionMode::No => false,
+            RetentionMode::Auto => can_withhold && receipt.amount > WITHHOLDING_THRESHOLD,
+            RetentionMode::Yes => {
+                if !can_withhold {
+                    return Err(PortalError::RetentionExempt);
+                }
+                true
+            }
+        };
+
+        if apply {
+            check_required(&self.page, "#rbtnIndretencion_si").await?;
+            // SUNAT warns when retention does not correspond for this issuer,
+            // even when the option is still visible. Follow its decision.
+            sleep(Duration::from_millis(700)).await;
+            let alerts = self.alerts_snapshot();
+            if alerts.iter().any(|alert| is_no_retention_alert(alert)) {
+                if receipt.retention_mode == RetentionMode::Yes {
+                    return Err(PortalError::RetentionExempt);
+                }
+                self.clear_alerts();
+                exonerated = true;
+                apply = false;
+            }
+        }
+        if !apply {
+            check_required(&self.page, "#rbtnIndretencion_no").await?;
+        }
+        // Selecting a radio recalculates the totals with the final amount.
+        sleep(Duration::from_millis(500)).await;
+
         let portal_withholding = input_amount(&self.page, "#txtRetencion").await?;
-        let expected = receipt.withholding();
+        let expected = if apply {
+            let rate = input_amount(&self.page, "#porcentaje").await?;
+            let rate = if rate > 0.0 && rate <= 1.0 {
+                rate
+            } else {
+                WITHHOLDING_RATE
+            };
+            round2(receipt.amount * rate)
+        } else {
+            0.0
+        };
         if (portal_withholding - expected).abs() > 0.01 {
             return Err(PortalError::WrongWithholding {
                 portal: portal_withholding,
@@ -473,7 +520,11 @@ impl Portal {
             return Err(PortalError::Rejected(alerts.join("; ")));
         }
 
-        self.read_preview().await
+        let mut preview = self.read_preview().await?;
+        preview.exonerated = exonerated;
+        preview.withholding = portal_withholding;
+        preview.net = round2(receipt.amount - portal_withholding);
+        Ok(preview)
     }
 
     /// Press "Emitir recibo" on the preview. THIS EMITS THE RECEIPT.
@@ -498,6 +549,10 @@ impl Portal {
 
     fn alerts_snapshot(&self) -> Vec<String> {
         lock(&self.alerts).clone()
+    }
+
+    fn clear_alerts(&self) {
+        lock(&self.alerts).clear();
     }
 
     async fn read_preview(&self) -> Result<Preview, PortalError> {
@@ -525,6 +580,7 @@ impl Portal {
             date: string_field(&value, "date"),
             payment: string_field(&value, "payment"),
             clause: string_field(&value, "clause"),
+            ..Default::default()
         })
     }
 
@@ -847,6 +903,15 @@ async fn is_checked(page: &Page, selector: &str) -> bool {
     js_bool(page, &script).await
 }
 
+async fn element_available(page: &Page, selector: &str) -> bool {
+    let script = format!(
+        "() => {{ const el = document.querySelector({}); \
+         return !!(el && !el.disabled && el.offsetParent !== null); }}",
+        js_string_literal(selector)
+    );
+    js_bool(page, &script).await
+}
+
 async fn click(page: &Page, selector: &str) -> Result<bool> {
     let script = format!(
         "() => {{ const el = document.querySelector({}); if (!el) return false; \
@@ -996,6 +1061,12 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// SUNAT's warning when the issuer is exempt from retention.
+fn is_no_retention_alert(message: &str) -> bool {
+    let message = message.to_lowercase();
+    message.contains("no corresponder") && message.contains("retenci")
 }
 
 fn string_field(value: &serde_json::Value, key: &str) -> String {
