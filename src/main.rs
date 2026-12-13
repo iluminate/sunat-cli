@@ -42,6 +42,8 @@ enum RxhCommand {
     Emit(EmitArgs),
     /// Update the local database from SUNAT and list this year's receipts
     List,
+    /// Show the full detail of one receipt
+    Show(ShowArgs),
 }
 
 #[derive(Debug, Args)]
@@ -84,6 +86,17 @@ struct EmitArgs {
     force: bool,
 }
 
+#[derive(Debug, Args)]
+struct ShowArgs {
+    /// Receipt number, for example E001-119
+    #[arg(value_name = "NUMBER")]
+    number: String,
+
+    /// Print machine-readable JSON
+    #[arg(long)]
+    json: bool,
+}
+
 #[tokio::main]
 async fn main() {
     if let Err(error) = run().await {
@@ -102,6 +115,7 @@ async fn run() -> Result<()> {
             }
             RxhCommand::Emit(args) => emit(args).await,
             RxhCommand::List => list().await,
+            RxhCommand::Show(args) => show(args),
         },
     }
 }
@@ -347,6 +361,94 @@ fn record(
     let conn = storage::open()?;
     storage::insert_emitted(&conn, receipt, number, pdf, status, error)?;
     Ok(())
+}
+
+fn show(args: ShowArgs) -> Result<()> {
+    let number = consulta::normalize_number(&args.number).ok_or_else(|| {
+        anyhow!(
+            "invalid receipt number '{}' (example: E001-119)",
+            args.number
+        )
+    })?;
+    let conn = storage::open()?;
+    let detail = storage::find_by_number(&conn, &number)?.ok_or_else(|| {
+        anyhow!("receipt {number} not found in the local database; run `sunat-cli rxh list` first")
+    })?;
+
+    if args.json {
+        print_detail_json(&detail)?;
+    } else {
+        print_detail(&detail);
+    }
+    Ok(())
+}
+
+fn print_detail(detail: &storage::Detail) {
+    println!("Receipt {}", detail.number.as_deref().unwrap_or("-"));
+    println!("  Status:       {}", detail.status);
+    println!("  Date:         {}", detail.issue_date);
+    if !detail.client_name.is_empty() {
+        println!("  Client:       {}", detail.client_name);
+    }
+    println!("  Client RUC:   {}", detail.client_ruc);
+    if !detail.description.is_empty() {
+        println!("  Description:  {}", detail.description);
+    }
+    println!("  Amount:       S/ {}", money(detail.amount));
+    println!("  Withholding:  S/ {}", money(detail.withholding));
+    println!("  Net:          S/ {}", money(detail.net));
+    if let Some(code) = &detail.payment_method {
+        match payment_name(code) {
+            Some(name) => println!("  Payment:      {code} ({name})"),
+            None => println!("  Payment:      {code}"),
+        }
+    }
+    if let Some(clause) = &detail.income_clause
+        && !clause.is_empty()
+    {
+        println!("  Clause:       {clause}");
+    }
+    match &detail.pdf_path {
+        Some(path) => println!(
+            "  PDF:          {path} ({})",
+            if std::path::Path::new(path).is_file() {
+                "exists"
+            } else {
+                "missing"
+            }
+        ),
+        None => println!("  PDF:          not downloaded"),
+    }
+    println!("  Created:      {}", detail.created_at);
+    if let Some(error) = &detail.error
+        && !error.is_empty()
+    {
+        println!("  Error:        {error}");
+    }
+}
+
+fn print_detail_json(detail: &storage::Detail) -> Result<()> {
+    let pdf_exists = detail
+        .pdf_path
+        .as_ref()
+        .is_some_and(|path| std::path::Path::new(path).is_file());
+    let mut value = serde_json::to_value(detail)?;
+    if let serde_json::Value::Object(map) = &mut value {
+        map.insert(
+            "payment_method_name".to_string(),
+            serde_json::json!(detail.payment_method.as_deref().and_then(payment_name)),
+        );
+        map.insert("pdf_exists".to_string(), serde_json::json!(pdf_exists));
+    }
+    println!("{}", serde_json::to_string_pretty(&value)?);
+    Ok(())
+}
+
+fn payment_name(code: &str) -> Option<&'static str> {
+    model::PAYMENT_METHODS
+        .iter()
+        .find(|(_, value)| *value == code)
+        .map(|(name, _)| *name)
 }
 
 async fn list() -> Result<()> {

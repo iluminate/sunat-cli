@@ -7,12 +7,13 @@ The tool drives a real Chromium browser for the parts SUNAT only offers through
 its web wizard (login, captcha, form steps), then reuses the SOL session cookies
 to query issued receipts and download their PDFs over plain HTTP.
 
-Only three commands exist:
+Only four commands exist:
 
 ```
 sunat-cli rxh config
 sunat-cli rxh emit ...
 sunat-cli rxh list
+sunat-cli rxh show E001-119
 ```
 
 ## Install
@@ -30,7 +31,7 @@ Pin a version or choose another directory with environment variables:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/iluminate/sunat-cli/main/install.sh \
-  | SUNAT_CLI_VERSION=v0.1.0 bash
+  | SUNAT_CLI_VERSION=v0.2.0 bash
 
 curl -fsSL https://raw.githubusercontent.com/iluminate/sunat-cli/main/install.sh \
   | SUNAT_CLI_INSTALL_DIR="$HOME/bin" bash
@@ -145,6 +146,30 @@ number, date, client, amounts and status.
 
 If the saved SOL session is missing or expired, the command logs in first (with
 the same captcha fallback) and retries.
+
+## Showing one receipt
+
+```sh
+sunat-cli rxh show E001-119
+```
+
+It reads the local database only: no browser, no network, and no configuration
+required. The number is normalized, so `E001-119`, `e001 119`, `E001119` and
+`E001 - 119` all address the same receipt.
+
+The detail includes the status, issue date, client, description, amount,
+withholding, net, payment method, income clause, PDF path (with an `exists` or
+`missing` marker), creation time and, when present, the recorded error.
+
+For scripts, print the same record as JSON:
+
+```sh
+sunat-cli rxh show E001-119 --json
+```
+
+The JSON adds `payment_method_name` and `pdf_exists`. If the receipt is not in
+the local database, the command exits with an error and suggests running
+`sunat-cli rxh list` first.
 
 ## Business rules
 

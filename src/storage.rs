@@ -3,6 +3,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use chrono::Local;
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
 
 use crate::config;
 use crate::model::{PortalReceipt, Receipt};
@@ -17,6 +18,24 @@ pub struct Row {
     pub withholding: f64,
     pub net: f64,
     pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Detail {
+    pub number: Option<String>,
+    pub issue_date: String,
+    pub client_ruc: String,
+    pub client_name: String,
+    pub description: String,
+    pub amount: f64,
+    pub withholding: f64,
+    pub net: f64,
+    pub payment_method: Option<String>,
+    pub income_clause: Option<String>,
+    pub status: String,
+    pub pdf_path: Option<String>,
+    pub error: Option<String>,
+    pub created_at: String,
 }
 
 pub fn open() -> Result<Connection> {
@@ -213,6 +232,40 @@ pub fn list_all(conn: &Connection) -> Result<Vec<Row>> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+pub fn find_by_number(conn: &Connection, number: &str) -> Result<Option<Detail>> {
+    let detail = conn
+        .query_row(
+            "SELECT receipt_number, issue_date, client_ruc, client_name,
+                    description, amount, withholding, net, payment_method,
+                    income_clause, status, pdf_path, error, created_at
+               FROM receipts
+              WHERE receipt_number = ?1
+              ORDER BY id DESC
+              LIMIT 1",
+            params![number],
+            |row| {
+                Ok(Detail {
+                    number: row.get(0)?,
+                    issue_date: row.get(1)?,
+                    client_ruc: row.get(2)?,
+                    client_name: row.get(3)?,
+                    description: row.get(4)?,
+                    amount: row.get(5)?,
+                    withholding: row.get(6)?,
+                    net: row.get(7)?,
+                    payment_method: row.get(8)?,
+                    income_clause: row.get(9)?,
+                    status: row.get(10)?,
+                    pdf_path: row.get(11)?,
+                    error: row.get(12)?,
+                    created_at: row.get(13)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(detail)
 }
 
 // "dd/mm/yyyy" -> "yyyy-mm-dd"
