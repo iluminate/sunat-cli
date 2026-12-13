@@ -268,6 +268,31 @@ pub fn find_by_number(conn: &Connection, number: &str) -> Result<Option<Detail>>
     Ok(detail)
 }
 
+/// Receipts in the given date range whose description is still unknown.
+pub fn missing_descriptions(conn: &Connection, from: &str, to: &str) -> Result<Vec<String>> {
+    let mut statement = conn.prepare(
+        "SELECT receipt_number
+           FROM receipts
+          WHERE receipt_number IS NOT NULL
+            AND (description IS NULL OR trim(description) = '')
+            AND issue_date >= ?1
+            AND issue_date <= ?2
+          ORDER BY issue_date, id",
+    )?;
+    let numbers = statement
+        .query_map(params![from, to], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(numbers)
+}
+
+pub fn update_description(conn: &Connection, number: &str, description: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE receipts SET description = ?1 WHERE receipt_number = ?2",
+        params![description, number],
+    )?;
+    Ok(())
+}
+
 // "dd/mm/yyyy" -> "yyyy-mm-dd"
 fn iso_date(value: &str) -> String {
     chrono::NaiveDate::parse_from_str(value, "%d/%m/%Y")

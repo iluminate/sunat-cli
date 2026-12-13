@@ -8,7 +8,7 @@ use regex::Regex;
 use scraper::{Html, Selector};
 
 use crate::config;
-use crate::model::PortalReceipt;
+use crate::model::{PortalDetail, PortalReceipt};
 
 const CONSULTA_URL: &str = "https://ww1.sunat.gob.pe/ol-ti-itrheconsemisor/consemisor.do";
 const BUSQUEDA_URL: &str =
@@ -48,6 +48,31 @@ pub async fn list_range(from: NaiveDate, to: NaiveDate) -> CResult<Vec<PortalRec
     )
     .await?;
     Ok(parse_rows(&html))
+}
+
+/// Full receipt page returned by SUNAT's detail endpoint. It is the same page
+/// used to find the PDF and includes the service description.
+pub async fn fetch_detail(number: &str) -> CResult<PortalDetail> {
+    let normalized = normalize_number(number)
+        .ok_or_else(|| anyhow!("invalid receipt number '{number}' (example: E001-19)"))?;
+    let (serie, correlativo) = normalized
+        .split_once('-')
+        .ok_or_else(|| anyhow!("invalid receipt number '{normalized}'"))?;
+
+    let html = post_html(
+        DETALLE_URL,
+        &[
+            ("num_serie", serie),
+            ("num_comprob", correlativo),
+            ("cod_tipdoc", COD_TIPDOC_RECIBO),
+        ],
+    )
+    .await?;
+    let document = Html::parse_document(&html);
+
+    Ok(PortalDetail {
+        description: paragraph_value(&document, "Por concepto").unwrap_or_default(),
+    })
 }
 
 /// Download the PDF of a receipt such as `E001-22` into
@@ -206,6 +231,21 @@ fn parse_rows(html: &str) -> Vec<PortalReceipt> {
         }
     }
     receipts
+}
+
+fn paragraph_value(document: &Html, label: &str) -> Option<String> {
+    let selector = Selector::parse("p").expect("valid selector");
+    for paragraph in document.select(&selector) {
+        let text = normalize_ws(&paragraph.text().collect::<Vec<_>>().join(" "));
+        let Some(rest) = text.strip_prefix(label) else {
+            continue;
+        };
+        let value = normalize_ws(rest.trim().trim_start_matches(':').trim());
+        if !value.is_empty() && value != "-" {
+            return Some(value);
+        }
+    }
+    None
 }
 
 fn to_receipt(cells: &[String]) -> PortalReceipt {

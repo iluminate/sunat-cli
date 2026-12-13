@@ -31,7 +31,7 @@ Pin a version or choose another directory with environment variables:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/iluminate/sunat-cli/main/install.sh \
-  | SUNAT_CLI_VERSION=v0.2.0 bash
+  | SUNAT_CLI_VERSION=v0.2.1 bash
 
 curl -fsSL https://raw.githubusercontent.com/iluminate/sunat-cli/main/install.sh \
   | SUNAT_CLI_INSTALL_DIR="$HOME/bin" bash
@@ -142,7 +142,8 @@ sunat-cli rxh list
 
 No arguments. It queries SUNAT from January 1 of the current year through today,
 merges the result into the local SQLite database and prints a table with the
-number, date, client, amounts and status.
+number, date, client, amounts and status. It also fills any missing service
+descriptions from each receipt's detail page, once per receipt.
 
 If the saved SOL session is missing or expired, the command logs in first (with
 the same captcha fallback) and retries.
@@ -153,9 +154,11 @@ the same captcha fallback) and retries.
 sunat-cli rxh show E001-119
 ```
 
-It reads the local database only: no browser, no network, and no configuration
-required. The number is normalized, so `E001-119`, `e001 119`, `E001119` and
-`E001 - 119` all address the same receipt.
+It reads the local database first. If the description is missing (for example,
+because the receipt was imported by `rxh list`), it fetches it from SUNAT's
+receipt page and caches it, so later runs are local. Use `--offline` to skip
+that request. The number is normalized, so `E001-119`, `e001 119`, `E001119`
+and `E001 - 119` all address the same receipt.
 
 The detail includes the status, issue date, client, description, amount,
 withholding, net, payment method, income clause, PDF path (with an `exists` or

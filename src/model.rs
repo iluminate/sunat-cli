@@ -150,3 +150,10 @@ pub struct PortalReceipt {
     /// issued or cancelled
     pub status: String,
 }
+
+/// The receipt page returned by SUNAT's detail endpoint. It contains fields
+/// that the listing table does not expose, such as the service description.
+#[derive(Debug, Clone, Default)]
+pub struct PortalDetail {
+    pub description: String,
+}

@@ -95,6 +95,10 @@ struct ShowArgs {
     /// Print machine-readable JSON
     #[arg(long)]
     json: bool,
+
+    /// Do not contact SUNAT to fill a missing description
+    #[arg(long)]
+    offline: bool,
 }
 
 #[tokio::main]
@@ -115,7 +119,7 @@ async fn run() -> Result<()> {
             }
             RxhCommand::Emit(args) => emit(args).await,
             RxhCommand::List => list().await,
-            RxhCommand::Show(args) => show(args),
+            RxhCommand::Show(args) => show(args).await,
         },
     }
 }
@@ -363,7 +367,7 @@ fn record(
     Ok(())
 }
 
-fn show(args: ShowArgs) -> Result<()> {
+async fn show(args: ShowArgs) -> Result<()> {
     let number = consulta::normalize_number(&args.number).ok_or_else(|| {
         anyhow!(
             "invalid receipt number '{}' (example: E001-119)",
@@ -371,9 +375,26 @@ fn show(args: ShowArgs) -> Result<()> {
         )
     })?;
     let conn = storage::open()?;
-    let detail = storage::find_by_number(&conn, &number)?.ok_or_else(|| {
+    let mut detail = storage::find_by_number(&conn, &number)?.ok_or_else(|| {
         anyhow!("receipt {number} not found in the local database; run `sunat-cli rxh list` first")
     })?;
+
+    if detail.description.trim().is_empty() && !args.offline {
+        match Config::load() {
+            Ok(config) => {
+                if let Some(description) = fetch_description(&config, &number).await {
+                    match storage::update_description(&conn, &number, &description) {
+                        Ok(()) => detail.description = description,
+                        Err(error) => println!("warning: could not store the description: {error}"),
+                    }
+                }
+            }
+            Err(_) => println!(
+                "warning: the description is not available locally; \
+                 run `sunat-cli rxh list` after configuring SUNAT"
+            ),
+        }
+    }
 
     if args.json {
         print_detail_json(&detail)?;
@@ -381,6 +402,40 @@ fn show(args: ShowArgs) -> Result<()> {
         print_detail(&detail);
     }
     Ok(())
+}
+
+async fn fetch_description(config: &Config, number: &str) -> Option<String> {
+    match consulta::fetch_detail(number).await {
+        Ok(detail) if !detail.description.is_empty() => Some(detail.description),
+        Ok(_) => {
+            println!("warning: SUNAT did not return a description for {number}");
+            None
+        }
+        Err(ConsultaError::SessionExpired) => {
+            println!("The SUNAT session is missing or expired. Logging in...");
+            match login_only(config).await {
+                Ok(()) => match consulta::fetch_detail(number).await {
+                    Ok(detail) if !detail.description.is_empty() => Some(detail.description),
+                    Ok(_) => {
+                        println!("warning: SUNAT did not return a description for {number}");
+                        None
+                    }
+                    Err(error) => {
+                        println!("warning: could not fetch the description: {error}");
+                        None
+                    }
+                },
+                Err(error) => {
+                    println!("warning: could not log in to fetch the description: {error}");
+                    None
+                }
+            }
+        }
+        Err(error) => {
+            println!("warning: could not fetch the description: {error}");
+            None
+        }
+    }
 }
 
 fn print_detail(detail: &storage::Detail) {
@@ -391,9 +446,14 @@ fn print_detail(detail: &storage::Detail) {
         println!("  Client:       {}", detail.client_name);
     }
     println!("  Client RUC:   {}", detail.client_ruc);
-    if !detail.description.is_empty() {
-        println!("  Description:  {}", detail.description);
-    }
+    println!(
+        "  Description:  {}",
+        if detail.description.trim().is_empty() {
+            "-"
+        } else {
+            &detail.description
+        }
+    );
     println!("  Amount:       S/ {}", money(detail.amount));
     println!("  Withholding:  S/ {}", money(detail.withholding));
     println!("  Net:          S/ {}", money(detail.net));
@@ -461,9 +521,36 @@ async fn list() -> Result<()> {
 
     let mut conn = storage::open()?;
     let (added, completed, updated) = storage::upsert_portal(&mut conn, &receipts)?;
+
+    // The listing table has no service description: fetch it from each
+    // receipt's detail page, once per receipt.
+    let from = first_day.format("%Y-%m-%d").to_string();
+    let to = today.format("%Y-%m-%d").to_string();
+    let mut filled = 0;
+    for number in storage::missing_descriptions(&conn, &from, &to)? {
+        match consulta::fetch_detail(&number).await {
+            Ok(detail) if !detail.description.is_empty() => {
+                storage::update_description(&conn, &number, &detail.description)?;
+                filled += 1;
+            }
+            Ok(_) => {}
+            Err(ConsultaError::SessionExpired) => {
+                println!(
+                    "warning: the SUNAT session expired while fetching descriptions; \
+                     run the command again"
+                );
+                break;
+            }
+            Err(error) => println!("warning: could not fetch the detail of {number}: {error}"),
+        }
+    }
+
     let rows = storage::list_all(&conn)?;
 
     print_table(&rows, first_day, today);
+    if filled > 0 {
+        println!("\nFetched descriptions for {filled} receipt(s).");
+    }
     println!(
         "\nSUNAT returned {} receipt(s): {added} added, {completed} completed, {updated} updated.",
         receipts.len()
